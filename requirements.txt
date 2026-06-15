@@ -1,0 +1,11 @@
+# Core AI model package for real YOLO inference
+ultralytics
+
+# USB camera fallback
+opencv-python
+
+# Raspberry Pi hardware libraries
+RPi.GPIO
+adafruit-circuitpython-dht
+RPLCD
+picamera2; platform_system == "Linux"
