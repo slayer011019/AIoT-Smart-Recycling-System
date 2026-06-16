@@ -44,6 +44,24 @@ GPIO18 physical pin 12 -> Servo Signal
 
 The common GND connection is required so the servo signal has the same reference voltage.
 
+Servo VCC should use external 5V power.
+External power GND must be connected to Raspberry Pi GND.
+Servo signal uses BCM GPIO18, physical pin 12.
+
+## Servo Pointer Behavior
+
+The SG90 servo is used as a pointer arrow, not as a lid opener.
+
+| Classification | Pointer Angle |
+| --- | --- |
+| general | 20° |
+| plastic | 60° |
+| can | 120° |
+| bottle | 160° |
+| unknown | 90° |
+
+Physical arrow direction may require calibration. If the arrow points the wrong way, adjust `SERVO_POINTER_ANGLES` in `config.py`.
+
 ## Recommended Test Order
 
 1. Raspberry Pi power off

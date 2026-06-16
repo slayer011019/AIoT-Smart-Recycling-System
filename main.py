@@ -1,6 +1,7 @@
 """Main application loop for the AIoT Smart Recycling System."""
 
 import argparse
+from collections import Counter
 import time
 
 import anomaly
@@ -61,6 +62,7 @@ def main() -> None:
                     lcd=lcd,
                     servo=servo,
                     logger=logger,
+                    votes=args.votes,
                 )
                 event_count += 1
                 if args.once or (args.max_events is not None and event_count >= args.max_events):
@@ -74,6 +76,7 @@ def main() -> None:
         print("\n[SYSTEM] Keyboard interrupt received. Shutting down.")
     finally:
         sensors.cleanup()
+        camera.cleanup()
         lcd.cleanup()
         servo.cleanup()
         print("[SYSTEM] Cleanup complete.")
@@ -89,6 +92,7 @@ def handle_detection(
     lcd,
     servo,
     logger,
+    votes=1,
 ) -> None:
     """Run capture, classification, display, servo, and logging for one item."""
     print("\n" + "=" * 56)
@@ -96,22 +100,24 @@ def handle_detection(
     print(f"[ENV] Temp={format_value(temperature, 'C')} Humidity={format_value(humidity, '%')}")
     print(f"[ANOMALY] {anomaly_status}")
 
-    image_path = camera.capture_image()
-    print(f"[CAMERA] captured image: {image_path}")
-
-    label, confidence = detector.classify(image_path)
+    label, confidence, raw_label, image_path = classify_with_votes(camera, detector, votes)
     instruction = config.INSTRUCTIONS.get(label, config.INSTRUCTIONS["unknown"])
-    display_label = label.capitalize()
-    print(f"[YOLO] label={label} confidence={confidence:.3f}")
-    print(f"[LCD] Detected: {display_label} / Bin: {bin_name(label)}")
+    display_label = display_name(label)
+    lcd_line1, lcd_line2 = lcd_message(label)
+    print(f"[YOLO] raw_label={raw_label} label={label} confidence={confidence:.3f}")
+    print(f"[LCD] {lcd_line1} / {lcd_line2}")
 
     if anomaly_status != anomaly.NORMAL:
-        lcd.show_message(f"Warning: {label}", anomaly_status)
+        lcd.show_message(f"Warning: {display_label}", anomaly_status)
     else:
-        lcd.show_message(f"Detected: {display_label}", f"Bin: {bin_name(label)}")
+        lcd.show_message(lcd_line1, lcd_line2)
 
-    print(f"[SERVO] Open {bin_name(label)}")
-    servo.activate_for_label(label)
+    try:
+        pointer_angle = servo.angle_for_label(label)
+        print(f"[SERVO] Point to {bin_name(label)} angle={pointer_angle}")
+        servo.point_to_label(label)
+    except Exception as exc:
+        print(f"[SERVO WARN] pointer update failed: {exc}")
 
     logger.log_event(
         distance=distance,
@@ -124,6 +130,52 @@ def handle_detection(
     )
     print(f"[LOG] saved to {config.LOG_FILE}")
     print("=" * 56 + "\n")
+
+
+def classify_with_votes(camera, detector, votes: int):
+    """Capture and classify one or more frames, then majority-vote the label."""
+    vote_count = max(1, int(votes or 1))
+    results = []
+
+    for index in range(vote_count):
+        image_path = camera.capture_image()
+        print(f"[CAMERA] vote {index + 1}/{vote_count} captured image: {image_path}")
+
+        label, confidence = detector.classify(image_path)
+        raw_label = getattr(detector, "last_raw_label", "unknown")
+        print(
+            f"[VOTE] #{index + 1}: raw={raw_label} "
+            f"mapped={label} confidence={confidence:.3f}"
+        )
+        results.append(
+            {
+                "label": label,
+                "confidence": confidence,
+                "raw_label": raw_label,
+                "image_path": image_path,
+            }
+        )
+
+    if len(results) == 1:
+        result = results[0]
+        return result["label"], result["confidence"], result["raw_label"], result["image_path"]
+
+    counts = Counter(result["label"] for result in results)
+
+    def vote_rank(result):
+        return counts[result["label"]], result["confidence"]
+
+    winner = max(results, key=vote_rank)
+    print(
+        f"[VOTE] final={winner['label']} count={counts[winner['label']]}/{vote_count} "
+        f"raw={winner['raw_label']} confidence={winner['confidence']:.3f}"
+    )
+    return (
+        winner["label"],
+        winner["confidence"],
+        winner["raw_label"],
+        winner["image_path"],
+    )
 
 
 def show_idle_status(distance, temperature, humidity, anomaly_status, lcd) -> None:
@@ -177,6 +229,12 @@ def parse_args() -> argparse.Namespace:
         "--sample-image",
         help="use a specific mock sample image path for camera capture",
     )
+    parser.add_argument(
+        "--votes",
+        type=int,
+        default=1,
+        help="capture and classify N frames per detection, then majority vote",
+    )
     return parser.parse_args()
 
 
@@ -188,11 +246,28 @@ def format_value(value, unit: str) -> str:
 
 def bin_name(label: str) -> str:
     return {
-        "plastic": "Plastic Bin",
-        "can": "Can/Metal Bin",
-        "paper": "Paper Bin",
-        "unknown": "Manual Check",
-    }.get(label, "Manual Check")
+        "general": "일반쓰레기",
+        "plastic": "플라스틱류",
+        "bottle": "병류",
+        "can": "캔/고철류",
+        "unknown": "인식불가",
+    }.get(label, "인식불가")
+
+
+def display_name(label: str) -> str:
+    return {
+        "general": "일반쓰레기",
+        "plastic": "플라스틱류",
+        "bottle": "병류",
+        "can": "캔/고철류",
+        "unknown": "인식불가",
+    }.get(label, "인식불가")
+
+
+def lcd_message(label: str):
+    if getattr(config, "LCD_USE_ASCII_MESSAGES", False):
+        return config.LCD_ASCII_MESSAGES.get(label, config.LCD_ASCII_MESSAGES["unknown"])
+    return config.LCD_MESSAGES.get(label, config.LCD_MESSAGES["unknown"])
 
 
 def print_banner() -> None:

@@ -37,13 +37,13 @@ def test_detector() -> None:
 
 def test_lcd() -> None:
     lcd = LCDDisplay(mock_mode=True)
-    lcd.show_message("Detected: plastic", "Bin: Plastic")
+    lcd.show_message("플라스틱류", "음료 비우기")
     lcd.cleanup()
 
 
 def test_servo() -> None:
     servo = ServoController(mock_mode=True)
-    for label in ["plastic", "can", "paper", "unknown"]:
+    for label in ["general", "plastic", "bottle", "can", "unknown"]:
         servo.activate_for_label(label)
     servo.cleanup()
 

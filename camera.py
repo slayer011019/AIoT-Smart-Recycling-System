@@ -18,8 +18,12 @@ class CameraManager:
     def __init__(self, mock_mode: bool = config.MOCK_MODE, sample_image: str | None = None):
         self.mock_mode = mock_mode
         self.sample_image = Path(sample_image) if sample_image else None
+        self.picamera2 = None
         config.CAPTURE_DIR.mkdir(parents=True, exist_ok=True)
         config.SAMPLE_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+
+        if not self.mock_mode and self.sample_image is None and config.USE_PICAMERA2:
+            self._setup_picamera2()
 
     def capture_image(self) -> Path:
         """Capture and return the path of an image file."""
@@ -47,16 +51,40 @@ class CameraManager:
             return self._capture_mock(output_path)
 
     def _capture_picamera2(self, output_path: Path) -> Path:
-        from picamera2 import Picamera2
+        if self.picamera2 is None:
+            self._setup_picamera2()
+        if self.picamera2 is None:
+            raise RuntimeError("PiCamera2 is not available")
 
-        camera = Picamera2()
-        camera.configure(camera.create_still_configuration())
-        camera.start()
-        time.sleep(1.0)
-        camera.capture_file(str(output_path))
-        camera.stop()
-        camera.close()
+        self.picamera2.capture_file(str(output_path))
         return output_path
+
+    def _setup_picamera2(self) -> None:
+        try:
+            from picamera2 import Picamera2
+
+            self.picamera2 = Picamera2()
+            self.picamera2.configure(
+                self.picamera2.create_still_configuration(
+                    main={"size": config.CAMERA_STILL_SIZE}
+                )
+            )
+            self.picamera2.start()
+            time.sleep(config.CAMERA_WARMUP_SECONDS)
+            print(f"[CAMERA] Picamera2 ready size={config.CAMERA_STILL_SIZE}")
+        except Exception as exc:
+            print(f"[WARN] PiCamera2 setup failed. Error: {exc}")
+            self.picamera2 = None
+
+    def cleanup(self) -> None:
+        if self.picamera2 is not None:
+            try:
+                self.picamera2.stop()
+                self.picamera2.close()
+            except Exception:
+                pass
+            finally:
+                self.picamera2 = None
 
     def _capture_usb_camera(self, output_path: Path) -> Path:
         import cv2

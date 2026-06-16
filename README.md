@@ -1,207 +1,332 @@
 # AIoT Smart Recycling System
 
-사물인터넷개론 팀프로젝트용 Raspberry Pi 4/5 기반 스마트 분리수거 시스템입니다. 사용자가 쓰레기통에 다가오면 초음파 센서가 감지하고, 카메라로 이미지를 캡처한 뒤 YOLO 모델로 쓰레기를 `plastic`, `can`, `paper`, `unknown` 중 하나로 분류합니다. LCD에는 분리배출 안내가 표시되고, Servo는 해당 분리수거함 뚜껑 열림을 실행하거나 mock mode에서 콘솔로 시뮬레이션합니다.
+Raspberry Pi 5 기반 쓰레기 분리수거 안내 시스템입니다. 초음파 센서가 물체 접근을 감지하면 CSI 카메라가 이미지를 캡처하고, YOLO waste classification 모델로 결과를 추론합니다. 최종 라벨은 평가 기준에 맞춰 `general`, `plastic`, `bottle`, `can` 네 가지로 정규화되며, LCD와 SG90 서보 포인터로 분리수거 방향을 안내합니다.
 
-Mac/Windows에서도 GPIO 라이브러리 없이 `MOCK_MODE = True`로 실행할 수 있습니다.
+## Current Status
+
+- Board: Raspberry Pi 5
+- Camera: CSI camera (`ov5647`) with Picamera2
+- Model: `models/trash-best.pt`
+- Runtime mode: `MOCK_MODE = False` on Raspberry Pi
+- LCD: I2C 1602, address `0x27`
+- Servo: SG90 pointer arrow, not a lid opener
+- Camera optimization: Picamera2 is initialized once and reused
+- Fast test mode: `--votes 1`
+- Stable test mode: `--votes 3`
 
 ## System Flow
 
-1. Program starts and displays `AIoT Recycling Ready`
-2. Ultrasonic sensor measures distance
-3. If `distance < 20cm`, user is detected
-4. Camera captures an image
-5. YOLO or mock detector classifies the item
-6. LCD displays detected label and bin instruction
-7. Servo opens the matched bin lid or prints simulated action
-8. CSV log is saved to `data/detection_log.csv`
-9. If idle, DHT temperature/humidity status is displayed
-10. Anomaly rules check sensor values in both idle and detection states
+1. Ultrasonic sensor checks object distance.
+2. If `distance < 20cm`, the system captures an image.
+3. YOLO detects raw waste classes.
+4. Raw labels are mapped to the four evaluation classes.
+5. LCD shows the disposal instruction.
+6. Servo points to the matching category.
+7. Detection result is saved to `data/detection_log.csv`.
+8. In idle state, LCD shows DHT temperature and humidity.
 
-## File Structure
+## Evaluation Classes
+
+| Final Label | Korean | Raw Model Labels |
+| --- | --- | --- |
+| `general` | 일반쓰레기 | `trash`, `biological`, `paper`, `cardboard`, `clothes`, `shoes`, `battery` |
+| `plastic` | 플라스틱류 | `plastic` |
+| `bottle` | 병류 | `brown-glass`, `green-glass`, `white-glass` |
+| `can` | 캔/고철류 | `metal` |
+
+Unknown or unmapped detections become `unknown`.
+
+## Model
+
+The project expects the YOLO model at:
 
 ```text
-config.py                  mode, pin map, thresholds, mappings
-sensors.py                 ultrasonic and DHT sensor access
-camera.py                  PiCamera2, USB camera, or mock sample image capture
-detector.py                Ultralytics YOLO or filename-based mock detector
-lcd_display.py             I2C LCD or console display
-servo_control.py           servo control or console simulation
-logger.py                  CSV logging with anomaly_status column
-anomaly.py                 rule-based anomaly detection
-main.py                    main runtime loop and demo CLI
-dashboard.py               local HTML dashboard generator
-hardware_check.py          Raspberry Pi component test utility
-test_modules.py            module-by-module mock tests
-demo_run.sh                presentation demo script
-WIRING.md                  Raspberry Pi wiring guide
-docs/                      report and presentation helper documents
-sample_images/             mock demo images
+models/trash-best.pt
+```
+
+This file is intentionally ignored by Git because it is large. Put the model file in `models/` after cloning or deploying.
+
+Current model source:
+
+```text
+Hugging Face repo: kendrickfff/waste-classification-yolov8-ken
+Model file: yolov8n-waste-12cls-best.pt
+```
+
+Model class names:
+
+```text
+battery, biological, brown-glass, cardboard, clothes, green-glass,
+metal, paper, plastic, shoes, trash, white-glass
+```
+
+Check model classes:
+
+```bash
+python3 - <<'PY'
+from ultralytics import YOLO
+model = YOLO("models/trash-best.pt")
+print(model.names)
+PY
+```
+
+## Hardware Pin Map
+
+BCM GPIO numbering is used in code.
+
+| Device | BCM GPIO | Physical Pin | Note |
+| --- | --- | --- | --- |
+| HC-SR04 TRIG | GPIO23 | 16 | output |
+| HC-SR04 ECHO | GPIO24 | 18 | input through voltage divider |
+| DHT DATA | GPIO4 | 7 | DHT11 currently used |
+| I2C LCD SDA | GPIO2 | 3 | I2C bus 1 |
+| I2C LCD SCL | GPIO3 | 5 | I2C bus 1 |
+| Servo Signal | GPIO18 | 12 | SG90 pointer |
+
+Important wiring notes:
+
+- HC-SR04 ECHO is a 5V signal. Use a 1k/2k voltage divider before GPIO24.
+- Servo VCC should use external 5V power.
+- External servo power GND must be connected to Raspberry Pi GND.
+- BCM GPIO18 is physical pin 12, not physical pin 18.
+- LCD address is `0x27`; if text disappears, adjust the blue contrast potentiometer first.
+
+## Servo Pointer Angles
+
+The SG90 servo points a physical arrow toward the detected category.
+
+| Label | Angle |
+| --- | --- |
+| `general` | 20° |
+| `plastic` | 60° |
+| `unknown` / home | 90° |
+| `can` | 120° |
+| `bottle` | 160° |
+
+Suggested display boundaries:
+
+```text
+0-40      general
+40-90     plastic
+90-140    can
+140-180   bottle
+```
+
+If the mounted arrow direction is reversed or offset, adjust `SERVO_POINTER_ANGLES` in `config.py`.
+
+## LCD Output
+
+The LCD uses short ASCII messages for reliable 1602 display output:
+
+| Label | LCD Line 1 | LCD Line 2 |
+| --- | --- | --- |
+| `general` | `GENERAL WASTE` | `EMPTY CONTENTS` |
+| `plastic` | `PLASTIC` | `EMPTY DRINK` |
+| `bottle` | `BOTTLE` | `EMPTY CONTENTS` |
+| `can` | `CAN / METAL` | `EMPTY CAN` |
+| `unknown` | `UNKNOWN` | `TRY AGAIN` |
+
+Korean instructions are still saved in CSV logs through `config.INSTRUCTIONS`.
+
+## Raspberry Pi Setup
+
+```bash
+cd ~/trash
+python3 -m venv .venv --system-site-packages
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Install useful system packages:
+
+```bash
+sudo apt update
+sudo apt install -y i2c-tools python3-picamera2 python3-opencv python3-lgpio python3-gpiozero
+sudo raspi-config nonint do_i2c 0
+```
+
+If group permissions were changed, log out and reconnect.
+
+## Hardware Checks
+
+Run component checks before running `main.py`.
+
+```bash
+cd ~/trash
+source .venv/bin/activate
+
+python3 hardware_check.py --pinmap
+python3 hardware_check.py --ultrasonic
+python3 hardware_check.py --servo
+python3 hardware_check.py --dht
+python3 hardware_check.py --i2c
+python3 hardware_check.py --lcd
+```
+
+I2C LCD should show `0x27`:
+
+```bash
+i2cdetect -y 1
+```
+
+## Running The System
+
+Fast forced test without waiting for ultrasonic trigger:
+
+```bash
+python3 main.py --force-detect --once --votes 1
+```
+
+More stable forced test with majority voting:
+
+```bash
+python3 main.py --force-detect --once --votes 3
+```
+
+Real presentation loop using ultrasonic trigger:
+
+```bash
+python3 main.py --votes 1
+```
+
+Continuous forced rehearsal:
+
+```bash
+python3 main.py --force-detect --votes 1
+```
+
+Stop with `Ctrl+C`.
+
+## Performance Notes
+
+Current fast settings in `config.py`:
+
+```python
+CAMERA_STILL_SIZE = (1280, 720)
+CAMERA_WARMUP_SECONDS = 0.5
+YOLO_IMAGE_SIZE = 320
+```
+
+Picamera2 is initialized once at startup and reused for later captures. This avoids reopening the camera for every detection event.
+
+Observed inference speed on Raspberry Pi 5:
+
+```text
+YOLO inference: about 1.1 seconds per frame
+```
+
+For higher accuracy, increase `YOLO_IMAGE_SIZE` to `416` or `640`. For faster response, keep `320` or lower it to `256`.
+
+## Dataset Fine-Tuning
+
+For can-focused fine-tuning, use the dataset skeleton:
+
+```text
+datasets/waste4/
+  data.yaml
+  images/train/
+  images/val/
+  labels/train/
+  labels/val/
+```
+
+Class IDs:
+
+```text
+0 general
+1 plastic
+2 bottle
+3 can
+```
+
+Validate dataset labels:
+
+```bash
+python3 scripts/check_yolo_dataset.py
+```
+
+Fine-tune from the current model:
+
+```bash
+python3 scripts/train_waste4_finetune.py
+```
+
+Best weights will be written to:
+
+```text
+runs/train/waste4_can_finetune/weights/best.pt
+```
+
+After validating the new model:
+
+```bash
+cp runs/train/waste4_can_finetune/weights/best.pt models/trash-best.pt
+```
+
+## Deployment To Raspberry Pi
+
+Mac to Pi:
+
+```bash
+rsync -av --delete \
+  --exclude '.git' \
+  --exclude '__pycache__' \
+  --exclude '**/__pycache__' \
+  --exclude '.venv' \
+  --exclude 'venv' \
+  --exclude '.DS_Store' \
+  --exclude 'captures' \
+  --exclude 'data/detection_log.csv' \
+  /Users/lee/iot/trash/ aiot@192.168.0.56:~/trash/
+```
+
+If SSH needs the known-hosts workaround:
+
+```bash
+ssh -o IPQoS=none \
+  -o StrictHostKeyChecking=accept-new \
+  -o UserKnownHostsFile=/tmp/trash_known_hosts \
+  aiot@192.168.0.56
+```
+
+## Logs
+
+Detection logs are saved to:
+
+```text
+data/detection_log.csv
+```
+
+Fields:
+
+```text
+timestamp,distance,label,confidence,temperature,humidity,instruction,anomaly_status
+```
+
+Recent can logs:
+
+```bash
+grep -i ",can," data/detection_log.csv | tail
 ```
 
 ## Mock Mode
 
-`config.py` 기본값은 mock mode입니다.
+For Mac or no-hardware demos:
 
 ```python
 MOCK_MODE = True
 ```
 
-Run tests:
+Run module tests:
 
 ```bash
 python3 test_modules.py
 ```
 
-Run normal loop:
-
-```bash
-python3 main.py
-```
-
-## Demo Mode
-
-발표용으로 초음파 거리와 상관없이 감지를 강제할 수 있습니다.
+Run sample image demos:
 
 ```bash
 python3 main.py --force-detect --sample-image sample_images/bottle.jpg --once
 python3 main.py --force-detect --sample-image sample_images/can.jpg --once
 python3 main.py --force-detect --sample-image sample_images/paper.jpg --once
-```
-
-감지 횟수와 idle interval도 조정할 수 있습니다.
-
-```bash
-python3 main.py --force-detect --max-events 3 --interval 1
-```
-
-전체 발표 mock demo:
-
-```bash
-bash demo_run.sh
-```
-
-## Dashboard
-
-CSV 로그를 읽어서 외부 서버 없이 로컬 HTML 파일을 생성합니다.
-
-```bash
-python3 dashboard.py
-```
-
-생성 파일:
-
-```text
-reports/dashboard.html
-```
-
-표시 내용:
-
-- 전체 감지 횟수
-- plastic / can / paper / unknown 개수
-- 평균 confidence
-- 최근 10개 로그
-- anomaly 발생 목록
-- 클래스별 비율
-
-## Hardware Check
-
-실제 Raspberry Pi에서 `main.py`를 바로 실행하기 전에 부품별로 점검하세요.
-
-```bash
-python3 hardware_check.py --pinmap
-python3 hardware_check.py --i2c
-python3 hardware_check.py --ultrasonic
-python3 hardware_check.py --dht
-python3 hardware_check.py --lcd
-python3 hardware_check.py --servo
-```
-
-전체 점검:
-
-```bash
-python3 hardware_check.py --all
-```
-
-Mac/mock 환경에서는 실제 GPIO 접근 대신 어떤 테스트가 수행될지 콘솔에 출력합니다. 실제 하드웨어 접근은 `config.MOCK_MODE = False`일 때만 수행합니다.
-
-## Real Mode
-
-Raspberry Pi에서 실제 하드웨어를 사용할 때:
-
-```python
-MOCK_MODE = False
-```
-
-Install dependencies:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-Enable I2C and camera:
-
-```bash
-sudo raspi-config
-```
-
-Then run:
-
-```bash
-python3 hardware_check.py --all
-python3 main.py
-```
-
-## Fixed Pin Map
-
-BCM GPIO 번호 기준입니다.
-
-| Device | BCM GPIO | Physical Pin |
-| --- | --- | --- |
-| Ultrasonic TRIG | GPIO23 | 16 |
-| Ultrasonic ECHO | GPIO24 | 18 |
-| DHT DATA | GPIO4 | 7 |
-| I2C LCD SDA | GPIO2 | 3 |
-| I2C LCD SCL | GPIO3 | 5 |
-| Servo Signal | GPIO18 | 12 |
-
-Important wiring notes:
-
-- HC-SR04 ECHO is 5V. Use a 1kΩ/2kΩ voltage divider before GPIO24.
-- Servo external 5V power is recommended.
-- If using external servo power, connect external GND and Raspberry Pi GND together.
-- See [WIRING.md](WIRING.md) before wiring.
-
-## Anomaly Detection
-
-`anomaly.py` checks DHT and ultrasonic values:
-
-- `TEMP_SENSOR_ERROR`
-- `HUMIDITY_SENSOR_ERROR`
-- `SENSOR_ERROR`
-- `SANITATION_RISK`
-- `HIGH_HUMIDITY_WARNING`
-- `DISTANCE_SENSOR_ERROR`
-- `NORMAL`
-
-The status is printed during idle/detection and saved in CSV as `anomaly_status`.
-
-## Submission / Presentation Scenario
-
-1. Show `README.md`, `WIRING.md`, and fixed pin map.
-2. Run `python3 test_modules.py`.
-3. Run `bash demo_run.sh`.
-4. Explain console output: detection, camera, YOLO, LCD, servo, log.
-5. Open `reports/dashboard.html`.
-6. On Raspberry Pi, run hardware checks in this order:
-
-```bash
-python3 hardware_check.py --pinmap
-python3 hardware_check.py --i2c
-python3 hardware_check.py --ultrasonic
-python3 hardware_check.py --dht
-python3 hardware_check.py --lcd
-python3 hardware_check.py --servo
-python3 main.py
 ```

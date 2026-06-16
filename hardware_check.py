@@ -3,6 +3,7 @@ Hardware checklist and component tests for Raspberry Pi deployment.
 """
 
 import argparse
+import shutil
 import subprocess
 import time
 
@@ -40,7 +41,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ultrasonic", action="store_true", help="read ultrasonic distance 5 times")
     parser.add_argument("--dht", action="store_true", help="read DHT temperature/humidity 5 times")
     parser.add_argument("--lcd", action="store_true", help='display "LCD TEST OK"')
-    parser.add_argument("--servo", action="store_true", help="move servo 0, 90, 0 degrees")
+    parser.add_argument("--servo", action="store_true", help="test servo pointer angles")
     parser.add_argument("--all", action="store_true", help="run all checks")
     return parser.parse_args()
 
@@ -65,8 +66,9 @@ def check_i2c() -> None:
         return
 
     try:
+        i2cdetect = shutil.which("i2cdetect") or "/usr/sbin/i2cdetect"
         result = subprocess.run(
-            ["i2cdetect", "-y", "1"],
+            [i2cdetect, "-y", "1"],
             check=False,
             capture_output=True,
             text=True,
@@ -85,7 +87,7 @@ def check_i2c() -> None:
 
 def check_ultrasonic() -> None:
     print("\n[ULTRASONIC] Reading distance 5 times")
-    sensors = SensorManager()
+    sensors = SensorManager(enable_dht=False)
     try:
         for index in range(5):
             try:
@@ -101,7 +103,7 @@ def check_ultrasonic() -> None:
 
 def check_dht() -> None:
     print("\n[DHT] Reading temperature/humidity 5 times")
-    sensors = SensorManager()
+    sensors = SensorManager(enable_ultrasonic=False)
     try:
         for index in range(5):
             try:
@@ -131,21 +133,25 @@ def check_lcd() -> None:
 
 
 def check_servo() -> None:
-    print("\n[SERVO] Moving 0 -> 90 -> 0")
+    print("\n[SERVO] Pointer test")
     servo = ServoController()
     try:
-        if config.MOCK_MODE:
-            print("[MOCK] Would move servo to 0 degrees, 90 degrees, then 0 degrees.")
-            print("[MOCK] Real servo access skipped because config.MOCK_MODE=True.")
-            return
+        if servo.mock_mode:
+            print("[SERVO] Servo hardware unavailable; mock motion will be printed.")
 
-        servo._set_angle(0)
-        time.sleep(1.0)
-        servo._set_angle(90)
-        time.sleep(1.0)
-        servo._set_angle(0)
-        time.sleep(1.0)
-        print("[SERVO] Servo test complete.")
+        sequence = [
+            ("HOME", config.SERVO_HOME_ANGLE),
+            ("GENERAL", config.SERVO_POINTER_ANGLES["general"]),
+            ("PLASTIC", config.SERVO_POINTER_ANGLES["plastic"]),
+            ("BOTTLE", config.SERVO_POINTER_ANGLES["bottle"]),
+            ("CAN", config.SERVO_POINTER_ANGLES["can"]),
+            ("HOME", config.SERVO_HOME_ANGLE),
+        ]
+        for name, angle in sequence:
+            print(f"[SERVO] Moving pointer to {name} angle={angle}")
+            servo.move_to_angle(angle)
+            time.sleep(0.3)
+        print("[SERVO] Pointer test complete.")
     except Exception as exc:
         print(f"[FAIL] Servo test failed: {exc}")
         print_servo_help()

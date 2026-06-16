@@ -57,8 +57,10 @@ class LCDDisplay:
     def cleanup(self) -> None:
         if self.lcd is not None:
             try:
-                self.lcd.clear()
-                self.lcd.close(clear=True)
+                clear_on_exit = getattr(config, "LCD_CLEAR_ON_EXIT", True)
+                if clear_on_exit:
+                    self.lcd.clear()
+                self.lcd.close(clear=clear_on_exit)
             except Exception:
                 pass
 

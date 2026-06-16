@@ -1,0 +1,9 @@
+path: datasets/waste4
+train: images/train
+val: images/val
+
+names:
+  0: general
+  1: plastic
+  2: bottle
+  3: can
